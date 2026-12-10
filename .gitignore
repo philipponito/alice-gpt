@@ -5,3 +5,5 @@ node_modules/
 *.log
 coverage/
 __pycache__/
+*.private.json
+*.sqlite*
