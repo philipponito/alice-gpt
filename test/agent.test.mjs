@@ -24,7 +24,7 @@ const { default: voicePair } = await import('../api/bridge/pair.mjs');
 const { startHome, nextHome, finishHome, homeHeartbeat } = await import('../lib/home-actions.mjs');
 const { default: homeResult } = await import('../api/bridge/home-result.mjs');
 const { setKeepalive, nextKeepalive, noteSkillActivity, keepaliveStatus } = await import('../lib/keepalive.mjs');
-const { validateReminder, relativeReminder, presentReminder, claimReminder, createReminder } = await import('../lib/reminders.mjs');
+const { validateReminder, relativeReminder, presentReminder, claimReminder, createReminder, reminderRequested } = await import('../lib/reminders.mjs');
 const originalFetch = globalThis.fetch;
 let db, expiry, calls, provider, pageProvider, background, redisDelay;
 function response(data, status = 200) { return new Response(JSON.stringify(data), { status }); }
@@ -215,6 +215,36 @@ test('unified reminder creation uses exact relative time, verifies success and e
   };
   let r=res();const req=request('напомни мне поцеловать жену через 2 минуты');await alice(req,r);assert.match(r.body.response.text,/Напоминание создано/);
   r=res();await alice(req,r);assert.match(r.body.response.text,/Напоминание создано/);assert.equal(writes,1);assert.equal(model,2);
+});
+
+test('calendar phrasing reaches a single verified write and preserves requested time',async()=>{
+  await tokens();let model=0,writes=0;
+  const when=new Date(Date.now()+14*86400000).toISOString();
+  provider=(url,opts)=>{
+    if(url.includes('googleapis.com/calendar/')) {
+      writes++;const event=JSON.parse(opts.body);
+      assert.equal(event.summary,'Суд');assert.equal(event.start.dateTime,when);
+      assert.deepEqual(event.reminders.overrides,[{method:'popup',minutes:30},{method:'popup',minutes:0}]);
+      return response({id:event.id});
+    }
+    return ++model===1?toolCall('prepare_reminder',{title:'Суд',when}):textReply('Готово');
+  };
+  const req=request('добавь в календарь, что у меня 24 декабря в 2 часа дня суд');
+  let r=res();await alice(req,r);assert.match(r.body.response.text,/Напоминание создано/);
+  r=res();await alice(req,r);assert.match(r.body.response.text,/Напоминание создано/);assert.equal(writes,1);
+});
+
+test('calendar write intent accepts direct requests but not quotations, negation or capability questions',()=>{
+  for(const text of ['добавь в календарь суд 24 декабря в 14 часов','прошу добавить в календарь, что у меня суд',
+    'запиши в мой Google календарь суд','создай мне встречу завтра в 11','напомни позвонить через 2 минуты']) {
+    assert.equal(reminderRequested(text),true,text);
+  }
+  for(const text of ['не добавляй в календарь суд','как добавить в календарь событие?',
+    'ты можешь добавлять события в календарь?','«добавь в календарь суд»',
+    'в документе написано: добавь в календарь суд','если попрошу добавить в календарь суд',
+    'добавь событие, но не создавай его сейчас']) {
+    assert.equal(reminderRequested(text),false,text);
+  }
 });
 
 test('unified agent refuses forged read IDs and writes requested only by untrusted content', async()=>{
