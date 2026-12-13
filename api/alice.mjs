@@ -4,7 +4,7 @@ import { createHash, timingSafeEqual } from "node:crypto";
 import { handleGoogle, userError, startJob } from "../lib/google-jobs.mjs";
 import { relativeReminder } from "../lib/reminders.mjs";
 import { searchConfigured } from "../lib/web-search.mjs";
-import { unseal } from "../lib/store.mjs";
+import { unseal, redis } from "../lib/store.mjs";
 import { takeVoiceReply } from "../lib/voice-bridge.mjs";
 import { startHome, quickHome, directLightIntent, homeStatus } from "../lib/home-actions.mjs";
 import { awaitConversation } from "../lib/deferred-reply.mjs";
@@ -36,27 +36,6 @@ function aliceReply(text, endSession = false) {
     },
     session_state: {}
   };
-}
-
-async function redis(commands, timeout = 700) {
-  const response = await fetch(`${REDIS_URL}/pipeline`, {
-    method: "POST",
-    headers: {
-      Authorization: `Bearer ${REDIS_TOKEN}`,
-      "Content-Type": "application/json"
-    },
-    body: JSON.stringify(commands),
-    signal: AbortSignal.timeout(timeout)
-  });
-
-  const data = await response.json();
-
-  if (!response.ok || !Array.isArray(data) ||
-      data.some(item => item.error)) {
-    throw new Error("Ошибка Redis");
-  }
-
-  return data.map(item => item.result);
 }
 
 function parseArray(raw) {
@@ -584,7 +563,7 @@ ${memoryText}
     }
 
     const work=processConversation().catch(error=>aliceReply(
-      ['TimeoutError','AbortError'].includes(error.name)
+      error.message?.startsWith('storage_') ? userError(error) : ['TimeoutError','AbortError'].includes(error.name)
         ? 'Сервис не ответил даже при фоновом ожидании. Запрос остановлен.'
         : 'Не удалось обработать запрос или сохранить память. Изменение не подтверждено.'
     ));
@@ -598,7 +577,7 @@ ${memoryText}
       error.name === "AbortError";
 
     return send(
-      timeout
+      error.message?.startsWith('storage_') ? userError(error) : timeout
         ? "Не удалось подтвердить фоновую обработку: хранилище навыка сейчас не отвечает."
         : "Ошибка обработки запроса или сохранения памяти."
     );

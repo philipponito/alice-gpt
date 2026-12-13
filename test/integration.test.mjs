@@ -178,6 +178,18 @@ test('private data is authenticated, encrypted and bound to its user/key', () =>
   const segments = value.split('.'); segments[1] = Buffer.alloc(16).toString('base64url');
   assert.throws(() => unseal(segments.join('.'), 'owner-a'));
 });
+
+test('exhausted storage is reported without invoking the model or leaking provider text',async()=>{
+  let external=0;
+  globalThis.fetch=async url=>{
+    if(String(url)==='https://redis.example.test/pipeline')return response({error:'ERR max requests limit exceeded: PROVIDER_PRIVATE_DETAIL'},400);
+    external++;throw new Error('No external call is allowed while storage is blocked');
+  };
+  await assert.rejects(redis([['GET','test']]),{message:'storage_limit'});
+  const r=res();await alice(request('запомни важный факт'),r);
+  assert.match(r.body.response.text,/лимит хранилища/);
+  assert.ok(!JSON.stringify(r.body).includes('PROVIDER_PRIVATE_DETAIL'));assert.equal(external,0);
+});
 test('a misplaced client secret cannot be included in the Google authorization URL', () => {
   const previous = process.env.GOOGLE_CLIENT_ID;
   try {
