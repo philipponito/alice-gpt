@@ -11,9 +11,6 @@ import { awaitConversation } from "../lib/deferred-reply.mjs";
 import { waitUntil } from '@vercel/functions';
 import { setKeepalive, disableKeepalive, noteSkillActivity, keepaliveStatus } from '../lib/keepalive.mjs';
 
-const REDIS_URL = process.env.KV_REST_API_URL?.replace(/\/+$/, "");
-const REDIS_TOKEN = process.env.KV_REST_API_TOKEN;
-
 const MAX_HISTORY = 12;
 const MAX_FACTS = 20;
 
@@ -134,7 +131,7 @@ export default async function handler(req, res) {
     return res.status(200).json(greeting);
   }
 
-  if (!REDIS_URL || !REDIS_TOKEN ||
+  if ((process.env.ALICE_REDIS_VPS === undefined && !(process.env.KV_REST_API_URL && process.env.KV_REST_API_TOKEN)) ||
       !process.env.OPENAI_API_KEY) {
     return send("Ошибка настройки сервера.");
   }

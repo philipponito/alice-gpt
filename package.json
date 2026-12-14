@@ -11,6 +11,7 @@
     "check": "node --check api/alice.mjs"
   },
   "dependencies": {
-    "@vercel/functions": "^3.11.3"
+    "@vercel/functions": "^3.11.3",
+    "ioredis": "^5.11.1"
   }
 }
