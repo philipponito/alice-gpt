@@ -234,6 +234,80 @@ test('calendar phrasing reaches a single verified write and preserves requested 
   r=res();await alice(req,r);assert.match(r.body.response.text,/Напоминание создано/);assert.equal(writes,1);
 });
 
+for(const [format,question] of [
+  ['digits','Напомни мне 23 числа, что у меня 24 числа в два часа дня будет суд'],
+  ['spoken dates','Напомни мне двадцать третьего числа, что у меня двадцать четвертого числа в два часа дня будет суд']
+]) test('reminder clarification keeps the requested day and accepts one time answer across the voice return with '+format,async()=>{
+  await tokens();let models=0,writes=0;
+  const when=new Date(Date.now()+8*86400000);when.setUTCHours(7,0,0,0);
+  provider=(url,opts)=>{
+    if(url.includes('googleapis.com/calendar/')) {
+      writes++;const item=JSON.parse(opts.body);
+      assert.equal(item.summary,'Суд 24 декабря в 14:00');
+      assert.equal(item.start.dateTime,when.toISOString());
+      return response({id:item.id});
+    }
+    const body=JSON.parse(opts.body);
+    assert.ok(body.instructions.includes('Время напоминания и время события'));
+    models++;
+    if(models===1) {
+      assert.ok(body.instructions.includes('пользователь уточняет время'));
+      return toolCall('prepare_reminder',{title:'Суд 24 декабря в 14:00',when:when.toISOString()});
+    }
+    return textReply('Готово');
+  };
+  const initial=request(question);
+  let r=res();await alice(initial,r);assert.match(r.body.response.text,/Во сколько (?:23|двадцать третьего) числа/);assert.equal(writes,0);assert.equal(models,0);
+  assert.equal(unseal(db.get('alice:agent:context:'+owner),'alice:agent:context:'+owner).reminderDraft.original,initial.body.request.command);
+  assert.equal(db.has('alice:v1:'+owner+':history'),false);
+  const followup=request('в десять утра');followup.body.session.session_id='voice-return-session';
+  r=res();await alice(followup,r);assert.match(r.body.response.text,/Напоминание создано/);assert.equal(writes,1);
+  assert.equal(unseal(db.get('alice:agent:context:'+owner),'alice:agent:context:'+owner).reminderDraft,undefined);
+  r=res();await alice(followup,r);assert.match(r.body.response.text,/Напоминание создано/);assert.equal(writes,1);
+});
+
+test('invalid reminder arguments return the validation error without a fabricated Calendar rejection',async()=>{
+  await tokens();let models=0;
+  provider=(url)=>{
+    assert.ok(!url.includes('googleapis.com/calendar/'));
+    models++;return toolCall('prepare_reminder',{title:'Суд',when:'2020-12-23T14:00:00+03:00'});
+  };
+  const r=res();await alice(request('Напомни 23 декабря в 14:00 о суде'),r);
+  assert.equal(r.body.response.text,'Не удалось однозначно определить текст или время напоминания. Назовите их ещё раз.');
+  assert.equal(models,1);
+});
+
+test('Calendar rejection reports a safe category and logs no provider descriptions or reminder data',async()=>{
+  await tokens();let models=0;const logs=[],warn=console.warn;
+  console.warn=(...items)=>logs.push(items);
+  provider=(url)=>{
+    if(url.includes('googleapis.com/calendar/'))return response({error:{message:'PRIVATE_PROVIDER_DESCRIPTION',errors:[{reason:'badRequest',message:'PRIVATE_EVENT_DATA'}]}},400);
+    models++;return toolCall('prepare_reminder',{title:'PRIVATE_REMINDER_TITLE',when:new Date(Date.now()+86400000).toISOString()});
+  };
+  try {
+    const r=res();await alice(request('Напомни завтра в 10 позвонить'),r);
+    assert.equal(r.body.response.text,'Календарь отклонил параметры напоминания. Запись не подтверждена.');
+    assert.equal(models,1);
+    assert.deepEqual(logs,[['calendar_create_failed',JSON.stringify({status:400,reason:'badRequest'})]]);
+    assert.ok(!JSON.stringify(logs).includes('PRIVATE_'));
+  } finally {console.warn=warn;}
+});
+
+test('a time answer cannot authorize a reminder suggested by an unrelated assistant response',async()=>{
+  await tokens();let models=0;
+  provider=(url)=>{
+    assert.ok(!url.includes('googleapis.com/calendar/'));
+    models++;
+    if(models===1)return textReply('Во сколько напомнить?');
+    if(models===2)return toolCall('prepare_reminder',{title:'Чужая задача',when:new Date(Date.now()+86400000).toISOString()});
+    return textReply('Для напоминания нужна ваша просьба.');
+  };
+  await alice(request('Прочитай сообщение из документа'),res());
+  const followup=request('в десять утра');followup.body.session.message_id=2;
+  const r=res();await alice(followup,r);assert.match(r.body.response.text,/нужна ваша просьба/);
+  assert.equal(unseal(db.get('alice:agent:context:'+owner),'alice:agent:context:'+owner).reminderDraft,undefined);
+});
+
 test('calendar write intent accepts direct requests but not quotations, negation or capability questions',()=>{
   for(const text of ['добавь в календарь суд 24 декабря в 14 часов','прошу добавить в календарь, что у меня суд',
     'запиши в мой Google календарь суд','создай мне встречу завтра в 11','напомни позвонить через 2 минуты']) {
