@@ -562,7 +562,7 @@ test('a slow model request continues once in background and is delivered through
   assert.equal(await pollJob(owner),'Продуманный ответ.');
   let polled=res();await voiceNext({method:'POST',headers:{authorization:`Bearer ${pair.token}`},body:{lights:true,ready:true}},polled);
   assert.equal(polled.statusCode,200);
-  const answer=res();await alice(request('готовый ответ'),answer);
+  const answer=res();await alice(request('Скажи навыку Джи Пи Ти готовый ответ'),answer);
   assert.equal(answer.body.response.text,'Продуманный ответ.');
   polled=res();await voiceNext({method:'POST',headers:{authorization:`Bearer ${pair.token}`},body:{lights:true,ready:true}},polled);
   assert.equal(polled.statusCode,204);
@@ -655,7 +655,7 @@ test('native delivery returns only its owners finished answer once and leaves th
 test('short native reply command reads the armed answer once without passing codes through Alice', async () => {
   const pair=await bindVoice({code:await voicePairing(owner),secret:process.env.ALICE_WEBHOOK_SECRET},'test-ip');
   const headers={authorization:`Bearer ${pair.token}`};
-  for(const command of ['Скажи навыку Мой GPT готовый ответ','Алиса готовый ответ','ответ колонки а один два']) {
+  for(const command of ['Скажи навыку Мой GPT готовый ответ','Скажи навыку Джи Пи Ти готовый ответ','Алиса скажи навыку «Джи Пи Ти» готовый ответ','Скажи навыку GPT готовый ответ','Алиса готовый ответ','ответ колонки а один два']) {
     const job=digest(command);
     await putPrivate(`alice:google:job:${owner}:${job}`,{status:'done',answer:'Первое дело сегодня — позвонить Лилии.'},300);
     await nextVoice(owner);await deferVoice(owner,job);
@@ -669,6 +669,22 @@ test('short native reply command reads the armed answer once without passing cod
     r=res();await alice(request(command),r);assert.match(r.body.response.text,/уже получен/);
   }
   assert.ok(!calls.some(c=>c.url.includes('openai.com')||c.url.includes('googleapis.com')));
+});
+
+test('cloud return command bypasses a running agent and cannot queue another model answer', async () => {
+  db.set(`alice:agent:lock:${owner}`,'another-request');
+  const { armNativeReply }=await import('../lib/voice-bridge.mjs');
+  const code=digest('cloud-ready');
+  await putPrivate(`alice:voice:reply:${owner}:${code}`,{answer:'Готовый ответ на исходный вопрос.'},90);
+  await armNativeReply(owner,code);
+  for(let attempt=0;attempt<2;attempt++) {
+    const r=res();await alice(request('Скажи навыку Джи Пи Ти готовый ответ'),r);
+    assert.match(r.body.response.text,attempt===0?/Готовый ответ на исходный вопрос/:/уже получен/);
+    assert.ok(!r.body.response.tts?.includes('game-ping'));
+  }
+  assert.ok(!calls.some(c=>c.url.includes('openai.com')));
+  assert.equal(db.get(`alice:voice:outbox:${owner}`),undefined);
+  assert.equal(db.get(`alice:agent:lock:${owner}`),'another-request');
 });
 
 test('native delivery reply expires and cannot be read using only a device identity', async () => {
@@ -698,7 +714,7 @@ test('bridge remains recently online during speech but falls back after it stops
 });
 
 test('return command inside the active skill resumes listening without a model request', async () => {
-  for(const command of ['Запусти навык Мой GPT','открой мой гпт','Алиса запусти навык Мой GPT']) {
+  for(const command of ['Запусти навык Мой GPT','открой мой гпт','Алиса запусти навык Мой GPT','Запусти навык Джи Пи Ти','открой Джи Пи Ти']) {
     const r=res(); await alice(request(command),r);
     assert.equal(r.body.response.text,'Слушаю.');
     assert.equal(r.body.response.end_session,false);
@@ -709,7 +725,7 @@ test('return command inside the active skill resumes listening without a model r
 
 test('addressed command reaching the active skill uses Google handling without the model', async () => {
   await tokens();
-  for(const command of ['Скажи навыку Мой GPT статус Google','Алиса скажи навыку «Мой ГПТ» статус гугл']) {
+  for(const command of ['Скажи навыку Мой GPT статус Google','Алиса скажи навыку «Мой ГПТ» статус гугл','Скажи навыку Джи Пи Ти статус Google']) {
     const r=res(); await alice(request(command),r);
     assert.match(r.body.response.text,/В сохранённом подключении разрешены/);
     assert.equal(r.body.response.end_session,false);

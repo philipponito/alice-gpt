@@ -98,7 +98,8 @@ export default async function handler(req, res) {
   let command = normalize(body.request?.command || question);
   // A local sendText can reach the current skill with its addressing prefix
   // intact. Unwrap only this skill's name; never dispatch to another skill.
-  const addressed = /^(?:алиса\s+)?скажи\s+навыку\s+мой\s+(?:gpt|гпт|джипити|джи пи ти)\s+(.+)$/.exec(command);
+  const skillName = '(?:мой\\s+)?(?:gpt|гпт|джипити|джи\\s+пи\\s+ти)';
+  const addressed = new RegExp('^(?:алиса\\s+)?скажи\\s+навыку\\s+'+skillName+'\\s+(.+)$').exec(command);
   if (addressed) {
     command = addressed[1];
     question = command;
@@ -124,7 +125,7 @@ export default async function handler(req, res) {
 
   // Home Assistant's fixed return command can arrive inside the still-open
   // skill. Resume listening locally instead of asking the model to launch it.
-  const resumeSkill = /^(?:алиса\s+)?(?:запусти|открой|включи)\s+(?:навык\s+)?мой\s+(?:gpt|гпт|джипити|джи пи ти)$/.test(command);
+  const resumeSkill = new RegExp('^(?:алиса\\s+)?(?:запусти|открой|включи)\\s+(?:навык\\s+)?'+skillName+'$').test(command);
   if (!question || resumeSkill) {
     const greeting = aliceReply("Слушаю.");
     greeting.response.tts = '<speaker audio="dialogs-upload/dfc4bf35-8600-4996-ad73-daf7a23fe54d/f8e587b7-677b-48b6-aff1-f1f7a7b8a868.opus">';
