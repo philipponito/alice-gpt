@@ -14,7 +14,7 @@ const { pairing, begin, finish, accessToken, SCOPES, config } = await import('..
 const { executeTool, docText, messageText } = await import('../lib/google-tools.mjs');
 const { runAgent, startJob, pollJob } = await import('../lib/google-jobs.mjs');
 const { searchWeb, runWebAgent, publicSource } = await import('../lib/web-search.mjs');
-const { executeCalendarAction } = await import('../lib/calendar-actions.mjs');
+const { executeCalendarAction, prepareCalendarAction } = await import('../lib/calendar-actions.mjs');
 const { default: alice } = await import('../api/alice.mjs');
 const { default: connect } = await import('../api/google/connect.mjs');
 const { default: callback } = await import('../api/google/callback.mjs');
@@ -237,33 +237,83 @@ test('calendar phrasing reaches a single verified write and preserves requested 
 for(const [format,question] of [
   ['digits','Напомни мне 23 числа, что у меня 24 числа в два часа дня будет суд'],
   ['spoken dates','Напомни мне двадцать третьего числа, что у меня двадцать четвертого числа в два часа дня будет суд']
-]) test('reminder clarification keeps the requested day and accepts one time answer across the voice return with '+format,async()=>{
+]) test('reminder and actual event keep distinct dates with automatic morning default and '+format,async()=>{
   await tokens();let models=0,writes=0;
-  const when=new Date(Date.now()+8*86400000);when.setUTCHours(7,0,0,0);
+  const when=new Date(Date.now()+9*86400000);when.setUTCHours(11,0,0,0);
+  const notice=new Date(when.getTime()-29*3600000);
   provider=(url,opts)=>{
     if(url.includes('googleapis.com/calendar/')) {
       writes++;const item=JSON.parse(opts.body);
-      assert.equal(item.summary,'Суд 24 декабря в 14:00');
+      assert.equal(item.summary,'Суд');
       assert.equal(item.start.dateTime,when.toISOString());
+      assert.deepEqual(item.reminders.overrides,[{method:'popup',minutes:1740},{method:'popup',minutes:30},{method:'popup',minutes:0}]);
       return response({id:item.id});
     }
     const body=JSON.parse(opts.body);
-    assert.ok(body.instructions.includes('Время напоминания и время события'));
+    assert.ok(body.instructions.includes('обычные недостающие часы выбирай сам'));
+    assert.ok(body.tools.some(tool=>tool.name==='schedule_event'));
     models++;
     if(models===1) {
-      assert.ok(body.instructions.includes('пользователь уточняет время'));
-      return toolCall('prepare_reminder',{title:'Суд 24 декабря в 14:00',when:when.toISOString()});
+      return toolCall('schedule_event',{title:'Суд',event_start:when.toISOString(),all_day:false,notify_at:[notice.toISOString()]});
     }
     return textReply('Готово');
   };
   const initial=request(question);
-  let r=res();await alice(initial,r);assert.match(r.body.response.text,/Во сколько (?:23|двадцать третьего) числа/);assert.equal(writes,0);assert.equal(models,0);
-  assert.equal(unseal(db.get('alice:agent:context:'+owner),'alice:agent:context:'+owner).reminderDraft.original,initial.body.request.command);
+  let r=res();await alice(initial,r);assert.match(r.body.response.text,/Напоминание создано/);assert.equal(writes,1);
   assert.equal(db.has('alice:v1:'+owner+':history'),false);
-  const followup=request('в десять утра');followup.body.session.session_id='voice-return-session';
-  r=res();await alice(followup,r);assert.match(r.body.response.text,/Напоминание создано/);assert.equal(writes,1);
   assert.equal(unseal(db.get('alice:agent:context:'+owner),'alice:agent:context:'+owner).reminderDraft,undefined);
-  r=res();await alice(followup,r);assert.match(r.body.response.text,/Напоминание создано/);assert.equal(writes,1);
+  r=res();await alice(initial,r);assert.match(r.body.response.text,/Напоминание создано/);assert.equal(writes,1);
+});
+
+test('a morning follow-up schedules an all-day event with a notification at 09:00 the previous day',async()=>{
+  await tokens();let models=0,writes=0;
+  const date=new Date(Date.now()+9*86400000).toISOString().slice(0,10);
+  const previous=new Date(Date.parse(date+'T00:00:00Z')-86400000).toISOString().slice(0,10);
+  provider=(url,opts)=>{
+    if(url.includes('googleapis.com/calendar/')) {
+      writes++;const item=JSON.parse(opts.body);
+      assert.equal(item.summary,'Коррекция дредов');assert.deepEqual(item.start,{date});
+      assert.deepEqual(item.end,{date:new Date(Date.parse(date+'T00:00:00Z')+86400000).toISOString().slice(0,10)});
+      assert.deepEqual(item.reminders,{useDefault:false,overrides:[{method:'popup',minutes:900}]});
+      return response({id:item.id});
+    }
+    const body=JSON.parse(opts.body);models++;
+    if(models===1)return textReply('Во сколько вам напомнить?');
+    if(models===2) {
+      assert.ok(body.instructions.includes('пользователь уточняет время'));
+      return toolCall('schedule_event',{title:'Коррекция дредов',event_start:date,all_day:true,notify_at:[previous+'T09:00:00+03:00']});
+    }
+    return textReply('Готово');
+  };
+  const initial=request('Напомни за сутки, что 24 декабря коррекция дредов');
+  const first=res();await alice(initial,first);assert.equal(writes,0);
+  const followup=request('с утра за сутки');followup.body.session.session_id='voice-return';
+  const r=res();await alice(followup,r);assert.match(r.body.response.text,/Напоминание создано/);assert.match(r.body.response.text,/09:00/);assert.equal(writes,1);
+  const repeat=res();await alice(followup,repeat);assert.equal(writes,1);
+});
+
+test('a selected default hour and default timed notifications are supported without a confirmation step',async()=>{
+  await tokens();let models=0,writes=0;
+  const when=new Date(Date.now()+9*86400000);when.setUTCHours(6,0,0,0);
+  provider=(url,opts)=>{
+    if(url.includes('googleapis.com/calendar/')) {
+      writes++;const item=JSON.parse(opts.body);assert.equal(item.start.dateTime,when.toISOString());
+      assert.deepEqual(item.reminders.overrides,[{method:'popup',minutes:30},{method:'popup',minutes:0}]);
+      return response({id:item.id});
+    }
+    return ++models===1?toolCall('schedule_event',{title:'Позвонить',event_start:when.toISOString(),all_day:false,notify_at:[]}):textReply('Готово');
+  };
+  const r=res();await alice(request('Напомни 24 декабря позвонить'),r);assert.match(r.body.response.text,/09:00/);assert.equal(writes,1);
+});
+
+test('an unsupported notification after the event is rejected before any Calendar write',async()=>{
+  await tokens();
+  const when=new Date(Date.now()+9*86400000).toISOString();
+  provider=url=>{
+    assert.ok(!url.includes('googleapis.com/calendar/'));
+    return toolCall('schedule_event',{title:'Проверка',event_start:when,all_day:false,notify_at:[new Date(Date.parse(when)+60000).toISOString()]});
+  };
+  const r=res();await alice(request('Напомни завтра позвонить'),r);assert.match(r.body.response.text,/Не удалось однозначно определить/);
 });
 
 test('invalid reminder arguments return the validation error without a fabricated Calendar rejection',async()=>{
@@ -366,6 +416,42 @@ test('unified calendar move reads fresh versions, preserves duration and never r
   };
   const req=request('Перенеси напоминание на два часа позже');let r=res();await alice(req,r);assert.match(r.body.response.text,/перенесено/);
   r=res();await alice(req,r);assert.equal(patches,1);
+});
+
+for(const converted of [false,true]) test('all-day events can be moved '+(converted?'to a chosen clock time':'while keeping their all-day boundaries'),async()=>{
+  await tokens();let models=0,writes=0;
+  const date=new Date(Date.now()+9*86400000).toISOString().slice(0,10);
+  const next=new Date(Date.now()+10*86400000).toISOString().slice(0,10);
+  const event={id:'all-day-event',etag:'"v1"',summary:'Коррекция дредов',organizer:{self:true},start:{date},end:{date:next}};
+  const when=converted?next+'T15:00:00+03:00':next;
+  provider=(url,opts)=>{
+    if(url.includes('googleapis.com/calendar/')) {
+      if(opts.method==='PATCH') {
+        writes++;assert.equal(opts.headers['If-Match'],'"v1"');const body=JSON.parse(opts.body);
+        if(converted) {
+          assert.equal(body.start.date,null);assert.equal(body.end.date,null);
+          assert.equal(body.start.dateTime,new Date(when).toISOString());
+          assert.equal(Date.parse(body.end.dateTime)-Date.parse(body.start.dateTime),15*60000);
+        } else {
+          assert.deepEqual(body.start,{date:next});
+          assert.deepEqual(body.end,{date:new Date(Date.parse(next)+86400000).toISOString().slice(0,10)});
+        }
+        assert.equal(body.reminders,undefined);return response({id:event.id});
+      }
+      return response({items:[event]});
+    }
+    models++;
+    if(models===1)return toolCall('calendar_events',{start:date+'T00:00:00+03:00',end:next+'T23:59:00+03:00'});
+    if(models===2)return toolCall('propose_calendar_change',{kind:'move',ids:[event.id],when});
+    return textReply('Перенесено');
+  };
+  const r=res();await alice(request('Перенеси коррекцию на другой день'),r);assert.match(r.body.response.text,/перенесено/);assert.equal(writes,1);
+});
+
+test('a date-only calendar move preserves the existing requirement to specify a clock for timed events',()=>{
+  const start=new Date(Date.now()+86400000).toISOString();
+  const event={id:'timed-event',etag:'"v1"',organizer:{self:true},start:{dateTime:start},end:{dateTime:new Date(Date.parse(start)+900000).toISOString()}};
+  assert.throws(()=>prepareCalendarAction('move',[event.id],new Date(Date.now()+172800000).toISOString().slice(0,10),[event]),/invalid_time/);
 });
 
 test('unified private content cannot supply an external search query',async()=>{
