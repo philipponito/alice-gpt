@@ -7,6 +7,7 @@ import os
 from pathlib import Path
 import re
 import sqlite3
+import socket
 import stat
 import time
 
@@ -108,10 +109,18 @@ class Cloud:
 
     async def deliver(self):
         sid = self.config["scenario_id"]
-        await self.request("put", f"/m/v4/user/scenarios/{sid}",
-                           json=speaker_payload(self.config["speaker_id"]))
+        # Updating the fixed scenario is idempotent; retry before sending it.
+        for attempt in range(3):
+            try:
+                await self.request("put", f"/m/v4/user/scenarios/{sid}",
+                                   json=speaker_payload(self.config["speaker_id"]))
+                break
+            except Exception:
+                if attempt == 2:
+                    raise
+                await asyncio.sleep(2 * (attempt + 1))
         # Never retry this POST after a timeout: it may already have run.
-        await self.request("post", f"/m/user/scenarios/{sid}/actions")
+        await self.request("post", f"/m/user/scenarios/{sid}/actions", retry=0)
 
     async def light(self, target, action):
         device_id = self.config["lights"][target]
@@ -165,7 +174,12 @@ class Bridge:
             await self.api("/api/bridge/home-result", {"id": job, "state": state})
         elif isinstance(item.get("reply_code"), str) and re.fullmatch(r"[a-f0-9]{64}", item["reply_code"]):
             if self.claims.take("reply", job):
-                await self.cloud.deliver()
+                try:
+                    await self.cloud.deliver()
+                    print("reply_command_sent", flush=True)
+                except Exception:
+                    print("reply_delivery_failed: manual result remains available", flush=True)
+                    raise
 
     async def run(self):
         failures = 0
@@ -193,7 +207,9 @@ async def main():
     parser.add_argument("--check", action="store_true", help="Read-only Yandex connection test")
     args = parser.parse_args()
     config = load_config(args.config)
-    async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=15)) as http:
+    # This VPS has unreliable IPv6 routes to Yandex. Use its working IPv4 route.
+    async with aiohttp.ClientSession(connector=aiohttp.TCPConnector(family=socket.AF_INET),
+                                    timeout=aiohttp.ClientTimeout(total=15)) as http:
         yandex = YandexSession(http, x_token=config["x_token"])
         if not await yandex.refresh_cookies():
             raise ValueError("yandex_login_needed")

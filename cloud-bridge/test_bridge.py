@@ -3,7 +3,7 @@ import os
 from pathlib import Path
 import tempfile
 import unittest
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, patch
 
 from bridge import Bridge, Claims, Cloud, COMMAND, load_config, speaker_payload
 
@@ -95,6 +95,20 @@ class Delivery(unittest.IsolatedAsyncioTestCase):
         cloud.request = AsyncMock(side_effect=TimeoutError)
         self.assertEqual(await cloud.light("room_light", "on"), "error")
         self.assertEqual(cloud.request.await_count, 1)
+
+    async def test_scenario_update_can_retry_before_one_delivery_post(self):
+        cloud = Cloud(None, config())
+        cloud.request = AsyncMock(side_effect=[TimeoutError(), {}, {}])
+        with patch('bridge.asyncio.sleep', new_callable=AsyncMock):
+            await cloud.deliver()
+        self.assertEqual([call.args[0] for call in cloud.request.await_args_list], ['put', 'put', 'post'])
+
+    async def test_delivery_post_is_not_retried_after_ambiguous_timeout(self):
+        cloud = Cloud(None, config())
+        cloud.request = AsyncMock(side_effect=[{}, TimeoutError()])
+        with self.assertRaises(TimeoutError):
+            await cloud.deliver()
+        self.assertEqual([call.args[0] for call in cloud.request.await_args_list], ['put', 'post'])
 
 
 if __name__ == "__main__":
